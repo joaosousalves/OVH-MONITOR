@@ -23,16 +23,27 @@ def catalog_quote_evidence(catalog, fqn, dc, quote, *, max_initial, max_monthly)
     report = audit_offer(catalog, fqn, dc)
     if report["catalogTaxRate"] != 23 or not report.get("notAboveReference"):
         raise PurchaseSafetyError("Catalog monthly offer/commitment or PT tax unverified")
+    return reconcile_selected_components(
+        catalog, [component["code"] for component in report["components"] if component["verified"]],
+        quote, max_initial=max_initial, max_monthly=max_monthly,
+        expected_count=len(report["components"]))
+
+
+def reconcile_selected_components(catalog, codes, quote, *, max_initial, max_monthly, expected_count):
+    """Shared quote arithmetic; caller must independently authorize exact selection."""
+    locale = catalog.get("locale", {})
+    if (locale.get("currencyCode") != "EUR" or locale.get("subsidiary", "PT") != "PT"
+            or locale.get("taxRate") != 23 or len(codes) != expected_count
+            or not 1 < len(codes) <= 24 or len(set(codes)) != len(codes)):
+        raise PurchaseSafetyError("Incomplete PT catalog component evidence")
     monthly = []
     setup = []
     monthly_tax = Decimal(0)
     setup_tax = Decimal(0)
-    for index, component in enumerate(report["components"]):
-        if not component["verified"]:
-            raise PurchaseSafetyError("Incomplete mandatory catalog component")
+    for index, code in enumerate(codes):
         collection = "plans" if index == 0 else "addons"
-        matches = [r for r in catalog[collection] if isinstance(r, dict)
-                   and r.get("planCode") == component["code"]]
+        matches = [r for r in catalog.get(collection, []) if isinstance(r, dict)
+                   and r.get("planCode") == code]
         if len(matches) != 1 or not isinstance(matches[0].get("pricings"), list):
             raise PurchaseSafetyError("Catalog component changed or missing")
         default_rows = [r for r in matches[0]["pricings"] if isinstance(r, dict)
@@ -47,6 +58,7 @@ def catalog_quote_evidence(catalog, fqn, dc, quote, *, max_initial, max_monthly)
                 price, tax = row.get("price"), row.get("tax")
                 if (row.get("interval") != interval or row.get("intervalUnit") != unit
                         or type(row.get("commitment")) is not int or row["commitment"] != 0
+                        or row.get("engagementConfiguration") not in (None, {})
                         or row.get("type") != "rental"
                         or type(price) is not int or price < 0
                         or type(tax) is not int or tax < 0
