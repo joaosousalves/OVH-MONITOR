@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll known and discovered KS-LE-6 and KS-6 every 5 seconds
+
+[Timer]
+OnBootSec=5s
+OnUnitInactiveSec=5s
+AccuracySec=100ms
+Unit=ovh-multi-stock.service
+
+[Install]
+WantedBy=timers.target
