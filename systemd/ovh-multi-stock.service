@@ -1,0 +1,20 @@
+[Unit]
+Description=OVH shared KS-LE-6 / KS-6 stock polling and campaign discovery
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/ovh-ksle-monitor.env
+EnvironmentFile=/etc/ovh-ksle-order.env
+EnvironmentFile=/etc/ovh-multi-monitor.env
+ExecStart=/usr/bin/python3 /opt/ovh-ksle-monitor/multi_monitor.py stock
+StateDirectory=ovh-ksle-purchase ovh-ks6-monitor
+StateDirectoryMode=0700
+TimeoutStartSec=120
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
