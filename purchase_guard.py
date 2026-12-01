@@ -94,6 +94,7 @@ class PurchasePolicy:
     # None is deliberately invalid for purchase previews; callers must set
     # a separate recurring charge ceiling, not infer it from first checkout.
     max_monthly_eur: Decimal | None = None
+    dynamic: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "PurchasePolicy":
@@ -138,7 +139,8 @@ class PurchasePolicy:
         if len(set(allowed)) != len(allowed):
             raise PurchaseSafetyError("Duplicate datacenter in OVH_AUTO_BUY_ALLOWED_DATACENTERS")
         return cls(enabled=False, max_total_eur=limit, datacenters=tuple(allowed),
-                   max_servers=max_servers, max_monthly_eur=monthly_limit)
+                   max_servers=max_servers, max_monthly_eur=monthly_limit,
+                   dynamic=env.get("OVH_KSLE_DYNAMIC_ENABLED", "").lower() == "true")
 
 
 def choose_candidate(stocks: list[Stock], policy: PurchasePolicy) -> Stock | None:
@@ -147,6 +149,11 @@ def choose_candidate(stocks: list[Stock], policy: PurchasePolicy) -> Stock | Non
     The stock feed's FQN and separate storage field must both agree.
     Unrecognized hardware, datacenters and availability codes never qualify.
     """
+    if policy.dynamic:
+        from family_policy import family_fqn
+        candidates = [s for s in stocks if family_fqn(s.fqn) and s.storage == s.fqn.split(".")[2]
+                      and s.available and s.datacenter in policy.datacenters]
+        return min(candidates, key=lambda s: (STORAGE_PRIORITIES.index(s.storage) if s.storage in STORAGE_PRIORITIES else len(STORAGE_PRIORITIES), policy.datacenters.index(s.datacenter), s.fqn), default=None)
     candidates = [
         stock for stock in stocks
         if stock.fqn in APPROVED_FQNS
