@@ -1,0 +1,18 @@
+[Unit]
+Description=OVH seasonal campaign advance reminders (SMTP only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/ovh-ksle-monitor.env
+ExecStart=/usr/bin/python3 /opt/ovh-ksle-monitor/campaign_reminders.py
+StateDirectory=ovh-campaign-reminders
+StateDirectoryMode=0700
+TimeoutStartSec=90
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
