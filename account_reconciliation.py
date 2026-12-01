@@ -6,6 +6,8 @@ service identifiers and account details stay out of logs and CLI output.
 """
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass
 import logging
 import re
@@ -139,7 +141,7 @@ def analyze_services(ids: Any, details: list[Any], max_servers: int = 2,
             # must not be silently excluded from the owner-wide quota.
             normalized = code.lower().replace("-", "")
             from family_policy import family_plan
-            if code.lower() in PLAN_ALIASES or family_plan(code.lower()):
+            if code.lower() in PLAN_ALIASES or (os.getenv("OVH_KSLE_DYNAMIC_ENABLED", "").lower() == "true" and family_plan(code.lower())):
                 is_target = True
             elif any(token in normalized for token in ("skle06", "ksle06", "ksle6")):
                 raise AccountReconciliationError("Ambiguous KS-LE-6 plan code; manual reconciliation required")
