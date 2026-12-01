@@ -147,6 +147,7 @@ def run(client, directory, *, execute=False, stock_check=verify_available_test_f
             raise PurchaseSafetyError("No verified default one-click payment method")
         stage = "final quote"
         final = client.request("GET", cart_path + "/checkout")
+        inspect_commitment(final)
         final_initial, final_monthly = reconcile_selected_components(
             catalog, codes, final, max_initial=max_initial, max_monthly=max_monthly,
             expected_count=len(codes))
