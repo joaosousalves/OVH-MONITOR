@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "stockIntervalSeconds": 5,
+  "catalogIntervalSeconds": 300,
+  "ksle6": {"maxServers": 2, "ramGB": 128, "storage": "any", "maxInitialEUR": "96.00", "maxMonthlyEUR": "48.00"},
+  "ks6": {"maxServers": 1, "planCode": "24sk602", "ramGB": 128, "storage": "softraid-2x4000sa", "maxInitialEUR": "96.00", "maxMonthlyEUR": "48.00"},
+  "datacenters": ["bhs", "fra", "gra", "lon", "rbx", "sbg", "waw"],
+  "fixedCommitment": false
+}
