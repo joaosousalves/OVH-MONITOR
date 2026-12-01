@@ -1,0 +1,11 @@
+[Unit]
+Description=Check OVH annual campaign reminder calendar daily at 09:00 Lisbon
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 Europe/Lisbon
+Persistent=true
+AccuracySec=1s
+Unit=ovh-campaign-reminders.service
+
+[Install]
+WantedBy=timers.target
