@@ -166,7 +166,8 @@ def _is_target_plan(extension: Any) -> bool:
     if not isinstance(code, str) or not code.strip():
         raise PendingOrdersError("Missing pending order plan code")
     lower = code.strip().lower()
-    if lower in PLAN_ALIASES:
+    from family_policy import family_plan
+    if lower in PLAN_ALIASES or family_plan(lower):
         return True
     normalized = re.sub(r"[^a-z0-9]", "", lower)
     if any(token in normalized for token in ("skle06", "ksle06", "ksle6")):
