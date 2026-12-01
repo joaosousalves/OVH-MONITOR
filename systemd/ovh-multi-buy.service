@@ -1,0 +1,20 @@
+[Unit]
+Description=OVH multi-family checkout with persistent quotas
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/ovh-ksle-monitor.env
+EnvironmentFile=/etc/ovh-ksle-order.env
+EnvironmentFile=/etc/ovh-multi-monitor.env
+ExecStart=/usr/bin/python3 /opt/ovh-ksle-monitor/multi_monitor.py buy
+StateDirectory=ovh-ksle-purchase ovh-ks6-monitor
+StateDirectoryMode=0700
+TimeoutStartSec=300
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
