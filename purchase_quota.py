@@ -43,7 +43,7 @@ class PurchaseQuota:
     checkout method is provided here.
     """
     def __init__(self, path: Path, approved_fqns: tuple[str, ...] = APPROVED_FQNS,
-                 max_servers: int = GLOBAL_LIMIT):
+                 max_servers: int = GLOBAL_LIMIT, *, dynamic: bool = False):
         if type(max_servers) is not int or max_servers not in (1, 2):
             raise PurchaseSafetyError("Global max server count must be 1 or 2")
         if (not isinstance(approved_fqns, tuple) or not approved_fqns
@@ -56,6 +56,13 @@ class PurchaseQuota:
         self.path = Path(path)
         self.approved = frozenset(approved_fqns)
         self.max_servers = max_servers
+        self.dynamic = dynamic
+
+    def _allowed(self, fqn):
+        if self.dynamic:
+            from family_policy import family_fqn
+            return family_fqn(fqn)
+        return _valid_fqn(fqn) and fqn in self.approved
 
     def _check_legacy(self) -> None:
         """Never ignore existing entries from an older ledger."""
@@ -94,8 +101,8 @@ class PurchaseQuota:
             slot = item.get("slot")
             amount = item.get("totalEur")
             if (type(slot) is not int or slot not in (1, 2) or slot in slots
-                    or item.get("planCode") != PLAN_CODE
-                    or not _valid_fqn(item.get("fqn"))
+                    or not self._allowed(item.get("fqn"))
+                    or item.get("planCode") != item["fqn"].split(".")[0]
                     or item.get("datacenter") not in DATACENTERS
                     or item.get("status") not in STATES):
                 raise PurchaseSafetyError("Invalid or duplicated purchase slot")
@@ -182,11 +189,11 @@ class PurchaseQuota:
         A second identical KS-LE-6 configuration is allowed after the
         first order is confirmed. NEVER release a reserved slot on timeouts.
         """
-        if not _valid_fqn(fqn) or fqn not in self.approved:
+        if not self._allowed(fqn):
             raise PurchaseSafetyError("KS-LE-6 128GB disk FQN is not approved")
         if datacenter not in DATACENTERS:
             raise PurchaseSafetyError("Only allowed Europe/Canada datacenters may be ordered")
-        if not isinstance(total, Decimal) or not total.is_finite() or total <= 0:
+        if not isinstance(total, Decimal) or not total.is_finite() or total <= 0 or (self.dynamic and total > Decimal("96.00")):
             raise PurchaseSafetyError("Initial EUR total must be a positive Decimal")
         total = parse_eur(total, label="initial EUR total")
         if cart_id is not None and (not isinstance(cart_id, str)
@@ -205,7 +212,7 @@ class PurchaseQuota:
             slot = len(attempts) + 1
             attempts.append({
                 "slot": slot,
-                "planCode": PLAN_CODE,
+                "planCode": fqn.split(".")[0],
                 "fqn": fqn,
                 "datacenter": datacenter,
                 "totalEur": str(total),
@@ -237,15 +244,15 @@ class PurchaseQuota:
             slots = []
             for item in candidates:
                 fqn, dc, total, cid = (item[k] for k in ("fqn", "datacenter", "total", "cart_id"))
-                if (fqn not in self.approved or dc not in DATACENTERS or
+                if (not self._allowed(fqn) or dc not in DATACENTERS or
                         not isinstance(total, Decimal) or not total.is_finite() or
-                        not Decimal("0") < total <= Decimal("90.00") or
+                        not Decimal("0") < total <= Decimal("96.00" if self.dynamic else "90.00") or
                         not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", cid) or cid in ids):
                     raise PurchaseSafetyError("Invalid or duplicate batch cart")
                 ids.add(cid)
                 slot = len(attempts) + 1
                 slots.append(slot)
-                attempts.append({"slot": slot, "planCode": PLAN_CODE, "fqn": fqn,
+                attempts.append({"slot": slot, "planCode": fqn.split(".")[0], "fqn": fqn,
                                  "datacenter": dc, "totalEur": str(parse_eur(total, label="initial EUR total")),
                                  "cartId": cid, "status": "reserved",
                                  "createdAt": datetime.now(timezone.utc).isoformat()})
