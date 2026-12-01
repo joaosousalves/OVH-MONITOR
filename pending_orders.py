@@ -7,6 +7,8 @@ cannot yet be linked reliably, so the combined quota remains inconclusive.
 """
 from __future__ import annotations
 
+import os
+
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -167,7 +169,7 @@ def _is_target_plan(extension: Any) -> bool:
         raise PendingOrdersError("Missing pending order plan code")
     lower = code.strip().lower()
     from family_policy import family_plan
-    if lower in PLAN_ALIASES or family_plan(lower):
+    if lower in PLAN_ALIASES or (os.getenv("OVH_KSLE_DYNAMIC_ENABLED", "").lower() == "true" and family_plan(lower)):
         return True
     normalized = re.sub(r"[^a-z0-9]", "", lower)
     if any(token in normalized for token in ("skle06", "ksle06", "ksle6")):
