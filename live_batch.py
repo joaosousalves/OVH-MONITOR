@@ -169,6 +169,9 @@ def run_live_batch(policy, stocks, journal, quota, directory, client_factory):
             return "LIVE CHECKOUT BLOCKED: remote quota full or inconclusive"
         def verify(item):
             path, record, cart_client = item
+            if policy.dynamic and not any(s.available and s.fqn == record["fqn"] and s.datacenter == record["datacenter"] for s in stocks):
+                LOG.info("Dynamic retained cart has no current exact stock; not submitting")
+                return None
             try:
                 total = verify_retained(cart_client, policy, record,
                                         path.with_name(path.stem + "-contract-review.json"))
