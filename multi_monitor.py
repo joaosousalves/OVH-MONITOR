@@ -172,7 +172,8 @@ def stock_once(root=ROOT, now=None):
     daily = prior.get("date") == day
     save_state(snapshot,{"checkedAt":time.time() if supplied_now is None else supplied_now,"date":day,
                          "rows":[asdict(s) for s in rows],
-                         "polls":(prior["polls"] if daily else 0)+1,
+                         "polls":(prior["polls"] if daily else 0)+int(bool(successful) and not failed),
+                         "failedChecks":(prior.get("failedChecks",0) if daily else 0)+failed,
                          "stockEvents":(prior.get("stockEvents",0) if daily else 0)+int(changed and bool(available))})
     if successful and not failed:
         record_heartbeat(root/"multi-stock-heartbeat.json")
@@ -233,8 +234,36 @@ def buy_once(root=ROOT, ks6_directory=ks6_monitor.DIRECTORY):
         except Exception as exc:
             LOG.error("KS-6 checkout blocked: %s",type(exc).__name__)
             notify("[OVH] KS-6 checkout blocked",type(exc).__name__)
+    if not api_cooldown_active(cooldown):
+        reconcile_ks6(ks6_directory)
     record_heartbeat(root/"multi-commercial-heartbeat.json")
     return 0
+
+
+def reconcile_ks6(directory):
+    """Observe the one known KS-6 order; never pay again or free its slot."""
+    path = Path(directory)/"purchase.json"
+    state = read_json(path,None)
+    if state is None or state.get("status") != "submitted":
+        return
+    oid = state.get("orderId")
+    if type(oid) is not int or not 0 < oid < 10**15 or state.get("fqn") != ks6_monitor.FQN:
+        LOG.warning("KS-6 journal identity requires manual review; no checkout")
+        return
+    try:
+        value = make_api_client().request("GET",f"/me/order/{oid}/status")
+        status = value.get("status") if isinstance(value,dict) else value
+        if status not in ("notPaid","checking","delivering","delivered","documentsRequested","cancelling","cancelled"):
+            LOG.warning("KS-6 order status unavailable")
+            return
+        if status != state.get("orderStatus"):
+            state["orderStatus"] = status
+            if status == "delivered":
+                state["status"] = "confirmed"
+            save_state(path,state)
+            notify("[OVH] KS-6 order status",f"Order {oid}: {status}; purchase slot remains occupied.")
+    except Exception as exc:
+        LOG.warning("KS-6 status read failed: %s",type(exc).__name__)
 
 
 def health_once(root=ROOT):
@@ -256,6 +285,7 @@ def daily_report(root=ROOT,ks6_directory=ks6_monitor.DIRECTORY):
     ks6=read_json(Path(ks6_directory)/"purchase.json",{})
     until,failures=read_cooldown(root/"shared-stock-backoff.json")
     summary=(f"UTC day: {snap.get('date','unknown')}\nSuccessful stock polls: {snap.get('polls',0)}\n"
+             f"Failed per-model stock checks: {snap.get('failedChecks',0)}\n"
              f"New availability transitions: {snap.get('stockEvents',0)}\n"
              f"Last successful snapshot: {snap.get('checkedAt','unknown')} (Unix UTC)\n"
              f"Current shared API backoff: {max(0,int(until-time.time()))} seconds; consecutive failures: {failures}\n"
