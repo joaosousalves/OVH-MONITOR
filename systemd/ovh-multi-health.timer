@@ -1,0 +1,10 @@
+[Unit]
+Description=Check OVH multi-monitor health every five minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+Unit=ovh-multi-health.service
+
+[Install]
+WantedBy=timers.target
