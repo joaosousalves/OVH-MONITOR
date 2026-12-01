@@ -228,7 +228,15 @@ def addon_hardware_code(addon_code: str, plan_code: str) -> str:
     """Normalize the public catalog addon to the stock FQN component."""
     # KS-7 commercial revision 24sk702 reuses the 24sk70 hardware addons.
     suffix = "-" + {"24sk702": "24sk70", "24sk602": "24sk60"}.get(plan_code, plan_code)
-    return addon_code[:-len(suffix)] if addon_code.endswith(suffix) else addon_code
+    if addon_code.endswith(suffix):
+        return addon_code[:-len(suffix)]
+    from family_policy import family_plan
+    if os.getenv("OVH_KSLE_DYNAMIC_ENABLED", "").lower() == "true" and family_plan(plan_code):
+        # Campaign revisions may reuse older family hardware addons.
+        match = re.fullmatch(r"(.+)-([0-9]{2}skle06(?:-v[0-9]+)?)", addon_code)
+        if match and family_plan(match.group(2)):
+            return match.group(1)
+    return addon_code
 
 
 def verify_available_test_fqn(plan_code: str, target_fqn: str, datacenter: str) -> None:
