@@ -130,11 +130,14 @@ def stock_once(root=ROOT, now=None):
     cooldown = root / "shared-stock-backoff.json"
     if api_cooldown_active(cooldown):
         return 0
+    supplied_now = now
     now = time.time() if now is None else now
     discovered = refresh_catalog(root,now,cooldown)
     if discovered is None:
         return 0
     rows = []
+    successful = 0
+    failed = 0
     for plan in [*discovered["known"], ks6_monitor.PLAN]:
         try:
             result = retrieve_stock(plan_code=plan,allow_empty=True)
@@ -144,8 +147,12 @@ def stock_once(root=ROOT, now=None):
         except MonitorError as exc:
             if plan != ks6_monitor.PLAN and plan not in discovered["current"] and str(exc) == "OVHcloud API HTTP 404":
                 LOG.info("%s: absent from catalog and stock endpoint (HTTP 404)",plan)
+                successful += 1
                 continue
-            raise
+            LOG.warning("%s: stock check failed (%s); continuing other models",plan,type(exc).__name__)
+            failed += 1
+            continue
+        successful += 1
         if plan == ks6_monitor.PLAN:
             rows.extend(ks6_monitor.eligible(result))
         else:
@@ -153,7 +160,7 @@ def stock_once(root=ROOT, now=None):
                         and s.storage == s.fqn.split(".")[2] and s.datacenter in ALLOWED_DATACENTERS)
         LOG.info("%s: %d stock rows",plan,len(result))
     until, failures = read_cooldown(cooldown)
-    if until or failures:
+    if successful and (until or failures):
         write_cooldown(cooldown,0,0)
     snapshot = root / "multi-stock.json"
     prior = read_json(snapshot,{"polls":0,"date":"","stockEvents":0})
@@ -163,11 +170,12 @@ def stock_once(root=ROOT, now=None):
     old_event = read_json(event,{"available":[]})
     changed = old_event["available"] != available
     daily = prior.get("date") == day
-    save_state(snapshot,{"checkedAt":time.time() if now is None else now,"date":day,
+    save_state(snapshot,{"checkedAt":time.time() if supplied_now is None else supplied_now,"date":day,
                          "rows":[asdict(s) for s in rows],
                          "polls":(prior["polls"] if daily else 0)+1,
                          "stockEvents":(prior.get("stockEvents",0) if daily else 0)+int(changed and bool(available))})
-    record_heartbeat(root/"multi-stock-heartbeat.json")
+    if successful and not failed:
+        record_heartbeat(root/"multi-stock-heartbeat.json")
     if changed:
         save_state(event,{"available":available})
     history = root/"multi-alerted.json"
@@ -177,8 +185,8 @@ def stock_once(root=ROOT, now=None):
                "\n".join(f"{s.fqn} {s.datacenter.upper()} {s.status}" for s in new))
     if new or retained != load_alerted(history):
         save_alerted(history,retained | {s.key for s in new})
-    LOG.info("Multi-stock poll: %d eligible, %d available, %d known LE revisions",len(rows),len(available),len(discovered["known"]))
-    return 0
+    LOG.info("Multi-stock poll: %d eligible, %d available, %d known LE revisions, %d failed checks",len(rows),len(available),len(discovered["known"]),failed)
+    return 1 if failed else 0
 
 
 def buy_once(root=ROOT, ks6_directory=ks6_monitor.DIRECTORY):
