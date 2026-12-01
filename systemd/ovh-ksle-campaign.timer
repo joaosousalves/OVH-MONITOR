@@ -1,0 +1,10 @@
+[Unit]
+Description=Discover returning KS-LE campaigns once daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+Unit=ovh-ksle-campaign.service
+
+[Install]
+WantedBy=timers.target
