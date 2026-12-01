@@ -1,0 +1,10 @@
+[Unit]
+Description=Email daily OVH monitor summary
+
+[Timer]
+OnCalendar=*-*-* 23:55:00 UTC
+Persistent=true
+Unit=ovh-multi-daily.service
+
+[Install]
+WantedBy=timers.target
