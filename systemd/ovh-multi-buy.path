@@ -1,0 +1,9 @@
+[Unit]
+Description=Trigger checkout on shared stock event
+
+[Path]
+PathChanged=/var/lib/ovh-ksle-purchase/multi-event.json
+Unit=ovh-multi-buy.service
+
+[Install]
+WantedBy=multi-user.target
