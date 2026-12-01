@@ -307,7 +307,7 @@ def run_quota_status() -> int:
         if configured not in ("1", "2"):
             raise PurchaseSafetyError("OVH_AUTO_BUY_MAX_SERVERS must be 1 or 2")
         path = Path(os.getenv("OVH_AUTO_BUY_QUOTA_JOURNAL", DEFAULT_PATH))
-        quota = PurchaseQuota(path, max_servers=int(configured))
+        quota = PurchaseQuota(path, max_servers=int(configured), dynamic=os.getenv("OVH_KSLE_DYNAMIC_ENABLED", "").lower() == "true")
         quota._check_legacy()
         attempts = quota.read()
         print(f"KS-LE-6 purchase quota: {len(attempts)}/{quota.max_servers} "
@@ -322,7 +322,7 @@ def run_quota_status() -> int:
         print("Approved future disk choices (highest priority first): " + ", ".join(
             fqn.split(".")[2] for fqn in APPROVED_FQNS
         ))
-        print("All four 128GB disk layouts are approved as purchase preferences.")
+        print("Dynamic family mode: any 128GB disk configuration within caps." if quota.dynamic else "All four 128GB disk layouts are approved as purchase preferences.")
         print("Same or different disks can fill both slots, with global max two.")
         print("Only Europe or Canada; status command is read-only. No reservation created.")
         return 0
