@@ -10,7 +10,7 @@ import multi_monitor as multi
 import live_purchase as live
 import live_batch as batch
 from family_policy import family_fqn, discover_plans
-from ksle_monitor import Stock, PLAN_CODE, APITransientError, parse_stock
+from ksle_monitor import Stock, PLAN_CODE, APITransientError, MonitorError, parse_stock
 from purchase_guard import PurchasePolicy, OrderJournal, PurchaseSafetyError, choose_candidate, APPROVED_FQNS
 from purchase_quota import PurchaseQuota
 from pending_orders import PendingOrderInventory, _is_target_plan
@@ -83,6 +83,18 @@ class DynamicFamilyTests(unittest.TestCase):
             multi.stock_once(self.root)
             poll.assert_called_once()
 
+    def test_absent_old_endpoint_does_not_prevent_regular_check(self):
+        def poll(**kwargs):
+            if kwargs["plan_code"]==PLAN_CODE:
+                raise MonitorError("OVHcloud API HTTP 404")
+            return []
+        with patch.object(multi,"fetch_catalog",return_value={"plans":[{"planCode":"24sk602"}]}), \
+             patch.object(multi,"retrieve_stock",side_effect=poll) as retrieve, \
+             patch.object(multi,"notify"),patch.object(multi,"record_heartbeat") as heartbeat:
+            self.assertEqual(multi.stock_once(self.root),0)
+            self.assertEqual(retrieve.call_count,2)
+            heartbeat.assert_called_once()
+
     def test_dynamic_quote_with_actual_new_catalog_shape(self):
         catalog,quote,record,items,configs,config_rows,codes=fixture()
         plan,ram,storage=NEW.split(".")
@@ -95,23 +107,32 @@ class DynamicFamilyTests(unittest.TestCase):
             row["tax"]=row["price"]*23//100
         for family,code in zip(base["addonFamilies"],new_codes[1:]):
             family.update(addons=[code],default=code)
-        quote["prices"]={"withoutTax":money(77.98),"tax":money(17.94),"withTax":money(95.92)}
+        quote["prices"]={"withoutTax":money(77.98),"tax":money(17.94),"withTax":{**money(95.92),"text":"95.92 EUR"}}
         for detail in quote["details"]:
             if detail["totalPrice"]["value"]:
                 detail["unitPrice"]=detail["totalPrice"]=money(38.99)
         record["fqn"]=NEW
         record["receipts"]=[{"code":code,"id":i} for i,code in enumerate(new_codes,1)]
         client=Mock()
-        def request(method,path,**kwargs):
-            self.assertEqual(method,"GET")
-            if path.endswith("/eco"): return catalog
+        def request(method,path,payload=None,**kwargs):
+            prefix="/order/cart/cart-example"
+            if method=="POST":
+                if path=="/order/cart": return {"cartId":"cart-example","expire":"2030-01-01T00:00:00Z"}
+                if path in (prefix+"/eco",prefix+"/eco/options"): return items[new_codes.index(payload["planCode"])]
+                if path==prefix+"/assign" or path.endswith("/configuration"): return {}
+            if path=="/order/catalog/public/eco": return catalog
+            if path==prefix+"/eco": return [{"planCode":plan,"duration":"P1M","pricingMode":"default"}]
             if path.endswith("/configuration"): return config_rows
             if path.endswith("/item"): return items
             if path.endswith("/checkout"): return quote
-            raise AssertionError(path)
+            raise AssertionError((method,path))
         client.request.side_effect=request
+        from retained_cart import read_retained
+        retained=self.root/"retained-cart.json"
+        live.prepare_live_cart(self.policy,client,[self.stock],OrderJournal(self.root/"intent.json"),self.quota,retained,allow_submitted=True)
+        self.assertEqual(read_retained(retained)["fqn"],NEW)
         with patch.object(live,"inspect_payment_evidence",return_value=Mock(saved_default_valid=True)):
-            self.assertEqual(live.verify_retained(client,self.policy,record,self.root/"review.json"),Decimal("95.92"))
+            self.assertEqual(live.verify_retained(client,self.policy,read_retained(retained),self.root/"review.json"),Decimal("95.92"))
             quote["prices"]["withTax"]=money(96.01)
             with self.assertRaises(PurchaseSafetyError):
                 live.verify_retained(client,self.policy,record,self.root/"review.json")
