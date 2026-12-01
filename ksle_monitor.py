@@ -136,7 +136,7 @@ class MailConfig:
     timeout: int = 15
 
 
-def retrieve_stock(timeout_seconds: int = 15, plan_code: str = PLAN_CODE) -> list[Stock]:
+def retrieve_stock(timeout_seconds: int = 15, plan_code: str = PLAN_CODE, *, allow_empty: bool = False) -> list[Stock]:
     url = f"{API_URL}?{urlencode({'planCode': plan_code})}"
     request = Request(url, headers={"Accept": "application/json", "User-Agent": "ksle-monitor/1.0"})
     try:
@@ -155,10 +155,10 @@ def retrieve_stock(timeout_seconds: int = 15, plan_code: str = PLAN_CODE) -> lis
         raise APITransientError(f"Temporary OVHcloud connection error: {exc}") from exc
     except ValueError as exc:
         raise MonitorError(f"Invalid OVHcloud JSON response: {exc}") from exc
-    return parse_stock(payload, plan_code=plan_code)
+    return parse_stock(payload, plan_code=plan_code, **({"allow_empty": True} if allow_empty else {}))
 
 
-def parse_stock(payload: Any, plan_code: str = PLAN_CODE) -> list[Stock]:
+def parse_stock(payload: Any, plan_code: str = PLAN_CODE, *, allow_empty: bool = False) -> list[Stock]:
     if not isinstance(payload, list):
         raise MonitorError("OVHcloud API returned non-list JSON")
 
@@ -189,6 +189,8 @@ def parse_stock(payload: Any, plan_code: str = PLAN_CODE) -> list[Stock]:
                 raise MonitorError(f"Duplicate configuration in OVHcloud API: {stock.key}")
             stocks[stock.key] = stock
 
+    if allow_empty and not plan_rows and all(isinstance(row, dict) and isinstance(row.get("planCode"), str) for row in payload):
+        return []
     if not plan_rows or not stocks:
         # An empty/partial API response must not reset alert history.
         raise MonitorError(f"No {plan_code} stock records in OVHcloud API response")
