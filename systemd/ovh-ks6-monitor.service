@@ -1,0 +1,20 @@
+[Unit]
+Description=OVHcloud KS-6 exact HDD stock and one-order watcher
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/ovh-ksle-monitor.env
+EnvironmentFile=/etc/ovh-ksle-order.env
+EnvironmentFile=-/etc/ovh-ks6-monitor.env
+ExecStart=/usr/bin/python3 /opt/ovh-ksle-monitor/ks6_monitor.py
+StateDirectory=ovh-ks6-monitor
+StateDirectoryMode=0700
+TimeoutStartSec=180
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
