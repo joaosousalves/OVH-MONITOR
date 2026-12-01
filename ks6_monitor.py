@@ -32,7 +32,7 @@ def eligible(stocks):
             and s.datacenter in ALLOWED_DATACENTERS]
 
 
-def once(directory=DIRECTORY):
+def once(directory=DIRECTORY, *, supplied_stocks=None):
     directory = Path(directory)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.is_symlink() or directory.stat().st_mode & 0o077:
@@ -45,7 +45,7 @@ def once(directory=DIRECTORY):
     if api_cooldown_active(cooldown):
         return 0
     try:
-        stocks = eligible(retrieve_stock(plan_code=PLAN))
+        stocks = eligible(retrieve_stock(plan_code=PLAN) if supplied_stocks is None else supplied_stocks)
     except APITransientError as exc:
         apply_api_failure(cooldown, exc)
         return 0
