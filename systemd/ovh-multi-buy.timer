@@ -1,0 +1,11 @@
+[Unit]
+Description=Fallback checkout worker every five minutes
+
+[Timer]
+OnBootSec=10s
+OnUnitInactiveSec=5min
+AccuracySec=1s
+Unit=ovh-multi-buy.service
+
+[Install]
+WantedBy=timers.target
