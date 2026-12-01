@@ -1,0 +1,11 @@
+[Unit]
+Description=Check KS-6 stock every 5 seconds (subject to API backoff)
+
+[Timer]
+OnBootSec=5s
+OnUnitInactiveSec=5s
+AccuracySec=100ms
+Unit=ovh-ks6-monitor.service
+
+[Install]
+WantedBy=timers.target
