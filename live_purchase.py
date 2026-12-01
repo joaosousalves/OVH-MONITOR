@@ -19,7 +19,7 @@ from pathlib import Path
 
 from cart_identity import inspect_cart_identity
 from cart_receipts import creation_receipt, verify_creation_receipts
-from catalog_checkout_evidence import catalog_quote_evidence
+from catalog_checkout_evidence import catalog_quote_evidence, reconcile_selected_components
 from commercial_audit import validate_initial_price, _renewal_vat_gross
 from commitment_guard import inspect_commitment, CommitmentSafetyError
 from confirmed_terms import for_storage
@@ -96,43 +96,59 @@ def _reconcile_local(client, quota, retained_path):
     return quota.read()
 
 
-def verify_retained(client, policy, record, review_path):
-    """Re-read current cart; never rely on a prior email or stale quote."""
+def _caps(policy, fqn):
+    if policy.dynamic:
+        from family_policy import family_fqn
+        if not family_fqn(fqn):
+            raise PurchaseSafetyError("Not an exact KS-LE-6 128 GB family configuration")
+        if policy.max_total_eur > Decimal("96.00") or policy.max_monthly_eur is None or policy.max_monthly_eur > Decimal("48.00"):
+            raise PurchaseSafetyError("Dynamic live caps must be <= 96 initial / 48 monthly EUR")
+        return policy.max_total_eur, policy.max_monthly_eur
     if policy.max_total_eur > Decimal("90.00") or policy.max_monthly_eur is None or policy.max_monthly_eur > Decimal("37.00"):
         raise PurchaseSafetyError("Live caps must be <= 90 initial / 37 monthly EUR")
+    reference = for_storage(fqn.split(".")[2])
+    return min(policy.max_total_eur, reference.first_payment_gross), min(policy.max_monthly_eur, reference.monthly_gross)
+
+
+def verify_retained(client, policy, record, review_path):
+    """Re-read current cart; never rely on a prior email or stale quote."""
     fqn, dc = record["fqn"], record["datacenter"]
+    initial_cap, monthly_cap = _caps(policy, fqn)
     if dc not in policy.datacenters:
         raise PurchaseSafetyError("Retained datacenter outside approved policy")
-    reference = for_storage(fqn.split(".")[2])
     base = "/order/cart/" + record["cart_id"]
     verification_started = time.monotonic()
     catalog = client.request("GET", "/order/catalog/public/eco",
                              query={"ovhSubsidiary": "PT"})
     configs, addons = catalog_selection(catalog, PREFERRED_STORAGE_OPTION, dc,
-                                        target_fqn=fqn)
+                                        plan_code=fqn.split(".")[0], target_fqn=fqn)
     ipath = base + "/item"
     items = expand_cart_readback(client, ipath, client.request("GET", ipath), "itemId")
     cpath = ipath + f"/{record['item_id']}/configuration"
     configuration = expand_cart_readback(client, cpath, client.request("GET", cpath),
                                           "configurationId")
-    identity = inspect_cart_identity(
+    identity = None if policy.dynamic else inspect_cart_identity(
         fqn=fqn, datacenter=dc, base_item_id=record["item_id"], addons=addons,
         configurations=configs, cart_items=items, cart_configurations=configuration,
     )
     quote = client.request("GET", base + "/checkout")
-    initial = validate_initial_price(quote, min(policy.max_total_eur, reference.first_payment_gross))
+    initial = validate_initial_price(quote, initial_cap)
     # Save the exact contract evidence even if another check is blocked.
     digest, payload = contract_digest(quote.get("contracts"))
     _write_review(review_path, digest, payload)
-    if identity.status == "CONFLICT":
+    if identity is not None and identity.status == "CONFLICT":
         raise PurchaseSafetyError("Exact retained cart identity conflicts")
-    if not identity.verified:
+    if identity is None or not identity.verified:
         verify_creation_receipts(record, addons, items, configuration, configs)
     inspect_commitment(quote, *items)
-    monthly_cap = min(policy.max_monthly_eur, reference.monthly_gross)
-    initial_cap = min(policy.max_total_eur, reference.first_payment_gross)
-    initial, monthly = catalog_quote_evidence(
-        catalog, fqn, dc, quote, max_initial=initial_cap, max_monthly=monthly_cap)
+    def verify_quote(value):
+        if policy.dynamic:
+            codes = [fqn.split(".")[0], *addons]
+            return reconcile_selected_components(catalog, codes, value,
+                max_initial=initial_cap, max_monthly=monthly_cap, expected_count=len(codes))
+        return catalog_quote_evidence(catalog, fqn, dc, value,
+            max_initial=initial_cap, max_monthly=monthly_cap)
+    initial, monthly = verify_quote(quote)
     # Explicit renewal rows, if returned, must not contradict the catalog.
     has_renewal = any(isinstance(p, dict) and p.get("label") == "RENEW"
                       for item in items if isinstance(item, dict)
@@ -151,8 +167,7 @@ def verify_retained(client, policy, record, review_path):
     if not inspect_payment_evidence(client).saved_default_valid:
         raise PurchaseSafetyError("No verified valid default one-click payment method")
     final_quote = client.request("GET", base + "/checkout")
-    final_initial, final_monthly = catalog_quote_evidence(
-        catalog, fqn, dc, final_quote, max_initial=initial_cap, max_monthly=monthly_cap)
+    final_initial, final_monthly = verify_quote(final_quote)
     final_digest, _ = contract_digest(final_quote.get("contracts"))
     inspect_commitment(final_quote)
     if final_initial != initial or final_monthly != monthly or final_digest != digest:
@@ -176,13 +191,11 @@ def prepare_live_cart(policy, client, stocks, journal, quota, retained_path, *, 
     blocked_states = ("reserved", "unknown") if allow_submitted else OPEN_STATES
     if len(entries) >= policy.max_servers or any(r["status"] in blocked_states for r in entries):
         raise PurchaseSafetyError("Local quota unavailable")
-    if policy.max_total_eur > Decimal("90.00") or policy.max_monthly_eur is None or policy.max_monthly_eur > Decimal("37.00"):
-        raise PurchaseSafetyError("Live caps must be <= 90 initial / 37 monthly EUR")
     candidate = choose_candidate(stocks, policy)
     if candidate is None:
         raise PurchaseSafetyError("No eligible stock")
     ensure_no_active_cart(retained_path, client)
-    reference = for_storage(candidate.storage)
+    initial_cap, monthly_cap = _caps(policy, candidate.fqn)
     evidence = {}
     receipts = []
 
@@ -191,13 +204,13 @@ def prepare_live_cart(policy, client, stocks, journal, quota, retained_path, *, 
 
     def initial(quote):
         evidence["initial"] = validate_initial_price(
-            quote, min(policy.max_total_eur, reference.first_payment_gross))
+            quote, initial_cap)
         inspect_commitment(quote)
 
     def renewals(items):
         inspect_commitment(*items)
         monthly, _ = _renewal_vat_gross(items)
-        if monthly is not None and monthly > min(policy.max_monthly_eur, reference.monthly_gross):
+        if monthly is not None and monthly > monthly_cap:
             raise PurchaseSafetyError("Cart renewal exceeds approved reference/cap")
 
     def identity(value):
@@ -217,7 +230,8 @@ def prepare_live_cart(policy, client, stocks, journal, quota, retained_path, *, 
                quote_validator=initial, renewal_observer=renewals,
                identity_observer=identity, schema_observer=trace.capture,
                cart_retainer=retain, receipt_observer=record_receipt,
-               defer_identity_readback=True)
+               defer_identity_readback=True,
+               **({"plan_code": candidate.fqn.split(".")[0]} if policy.dynamic else {}))
     LOG.info("Live cart creation and retention took %.2fs", time.monotonic() - cart_started)
     if read_retained(retained_path) is None:
         raise PurchaseSafetyError("Cart could not be retained")
