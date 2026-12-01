@@ -449,12 +449,15 @@ def test_order(client: OVHCartClient, datacenter: str = "bhs",
     take ownership of a fully built exact KS-LE-6 cart by durably recording
     its identifier and returning True. Failed builds still clean up.
     """
+    from family_policy import family_fqn
+    dynamic = (os.getenv("OVH_KSLE_DYNAMIC_ENABLED", "").lower() == "true"
+               and family_fqn(target_fqn) and target_fqn.split(".")[0] == plan_code)
     if cart_retainer is not None and (
-            plan_code != PLAN_CODE or target_fqn is None or
+            (plan_code != PLAN_CODE and not dynamic) or target_fqn is None or
             quote_validator is None or identity_observer is None):
         raise OrderProbeError("Cart retention requires exact KS-LE-6 and commercial validators")
     if defer_identity_readback and (
-            plan_code != PLAN_CODE or target_fqn is None or
+            (plan_code != PLAN_CODE and not dynamic) or target_fqn is None or
             cart_retainer is None or receipt_observer is None or identity_observer is None):
         raise OrderProbeError("Deferred identity requires exact retained KS-LE-6 creation receipts")
     datacenter = datacenter.lower()
@@ -463,7 +466,7 @@ def test_order(client: OVHCartClient, datacenter: str = "bhs",
     if subsidiary != "PT":
         raise OrderProbeError("This monitor's test-order flow is restricted to OVH Portugal (PT)")
 
-    if plan_code not in TEST_PLANS.values():
+    if plan_code not in TEST_PLANS.values() and not dynamic:
         raise OrderProbeError("Unsupported cart-test product")
     if plan_code in EXACT_FQN_TEST_PLANS and target_fqn is None:
         raise OrderProbeError("Alternate-model diagnostic requires an exact --test-fqn")
