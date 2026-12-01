@@ -30,14 +30,20 @@ def _expiry(value):
         return None
 
 
+def _valid_hardware(fqn):
+    from family_policy import family_fqn
+    if os.getenv("OVH_KSLE_DYNAMIC_ENABLED", "").lower() == "true":
+        return family_fqn(fqn)
+    return fqn in {f"{PLAN_CODE}.{REQUIRED_MEMORY}.{storage}" for storage in STORAGE_PRIORITIES}
+
+
 def _validate(record):
     if not isinstance(record, dict) or record.get("schema") != 1:
         raise RetainedCartError("Invalid retained cart state")
     if (not isinstance(record.get("cart_id"), str)
             or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", record["cart_id"])
             or type(record.get("item_id")) is not int or record["item_id"] <= 0
-            or record.get("fqn") not in {
-                f"{PLAN_CODE}.{REQUIRED_MEMORY}.{storage}" for storage in STORAGE_PRIORITIES}
+            or not _valid_hardware(record.get("fqn"))
             or record.get("datacenter") not in ALLOWED_DATACENTERS):
         raise RetainedCartError("Invalid retained cart identity")
     return record
