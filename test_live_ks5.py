@@ -58,7 +58,20 @@ def save_state(path, state):
             temp.unlink(missing_ok=True)
 
 
-def run(client, directory, *, execute=False, stock_check=verify_available_test_fqn):
+def run(client, directory, *, execute=False, stock_check=verify_available_test_fqn,
+        target="ks5", datacenter=None):
+    """Fixed single-purchase policies; never accept an arbitrary FQN or cap."""
+    if target == "ks5" and datacenter in (None, DC):
+        plan, fqn, dc, max_initial, max_monthly = PLAN, FQN, DC, MAX_INITIAL, MAX_MONTHLY
+    elif target == "ks6" and datacenter in {"bhs", "fra", "gra", "lon", "rbx", "sbg", "waw"}:
+        plan, fqn, dc = "24sk602", "24sk602.ram-128g-ecc-2400.softraid-2x4000sa", datacenter
+        max_initial, max_monthly = Decimal("96.00"), Decimal("48.00")
+        if execute and os.getenv("OVH_KS6_LIVE_CHECKOUT_ENABLED", "").lower() != "true":
+            raise PurchaseSafetyError("KS-6 live checkout is not enabled")
+        if Path(directory) == DIRECTORY:
+            raise PurchaseSafetyError("KS-6 must not use the KS-5 journal")
+    else:
+        raise PurchaseSafetyError("Unapproved single-purchase target")
     directory = Path(directory)
     if directory.is_symlink():
         raise PurchaseSafetyError("Unsafe test state directory")
@@ -77,14 +90,14 @@ def run(client, directory, *, execute=False, stock_check=verify_available_test_f
             raise PurchaseSafetyError("Unsafe test lock")
         fcntl.flock(fd, fcntl.LOCK_EX)
         if state_path.exists() or state_path.is_symlink():
-            raise PurchaseSafetyError("One-time test already attempted; inspect purchase.json; never retry")
+            raise PurchaseSafetyError("One-time purchase already attempted; inspect purchase.json; never retry")
         if execute and os.getenv("OVH_LIVE_CHECKOUT_ENABLED", "").strip().lower() != "true":
             raise PurchaseSafetyError("Live checkout flag is not enabled")
-        stock_check(PLAN, FQN, DC)
+        stock_check(plan, fqn, dc)
         stage = "catalog"
         catalog = client.request("GET", "/order/catalog/public/eco", query={"ovhSubsidiary":"PT"})
-        configs, addons = catalog_selection(catalog, "default", DC, PLAN, target_fqn=FQN)
-        codes = [PLAN, *addons]
+        configs, addons = catalog_selection(catalog, "default", dc, plan, target_fqn=fqn)
+        codes = [plan, *addons]
         stage = "cart creation"
         cart = client.request("POST", "/order/cart", {"ovhSubsidiary":"PT"})
         cid = cart.get("cartId") if isinstance(cart, dict) else None
@@ -92,10 +105,10 @@ def run(client, directory, *, execute=False, stock_check=verify_available_test_f
             raise PurchaseSafetyError("Missing valid cart ID")
         cart_path = "/order/cart/" + cid
         client.request("POST", cart_path + "/assign", {})
-        offer = find_monthly_offer(client.request("GET", cart_path + "/eco"), PLAN)
+        offer = find_monthly_offer(client.request("GET", cart_path + "/eco"), plan)
         fields = {"duration":offer["duration"], "pricingMode":offer["pricingMode"], "quantity":1}
-        base = client.request("POST", cart_path + "/eco", {"planCode":PLAN, **fields})
-        receipts = [creation_receipt(PLAN, base)]
+        base = client.request("POST", cart_path + "/eco", {"planCode":plan, **fields})
+        receipts = [creation_receipt(plan, base)]
         item_id = receipts[0]["id"]
         for addon in addons:
             item = client.request("POST", cart_path + "/eco/options",
@@ -109,12 +122,12 @@ def run(client, directory, *, execute=False, stock_check=verify_available_test_f
         cpath = ipath + f"/{item_id}/configuration"
         items = expand_cart_readback(client, ipath, client.request("GET", ipath), "itemId")
         config_rows = expand_cart_readback(client, cpath, client.request("GET", cpath), "configurationId")
-        record = {"fqn":FQN, "datacenter":DC, "cart_id":cid, "item_id":item_id, "receipts":receipts}
+        record = {"fqn":fqn, "datacenter":dc, "cart_id":cid, "item_id":item_id, "receipts":receipts}
         verify_creation_receipts(record, addons, items, config_rows, configs)
         stage = "commercial quote"
         quote = client.request("GET", cart_path + "/checkout")
         initial, monthly = reconcile_selected_components(
-            catalog, codes, quote, max_initial=MAX_INITIAL, max_monthly=MAX_MONTHLY,
+            catalog, codes, quote, max_initial=max_initial, max_monthly=max_monthly,
             expected_count=len(codes))
         inspect_commitment(quote, *items)
         has_renewal = any(isinstance(p, dict) and p.get("label") == "RENEW"
@@ -135,17 +148,17 @@ def run(client, directory, *, execute=False, stock_check=verify_available_test_f
         stage = "final quote"
         final = client.request("GET", cart_path + "/checkout")
         final_initial, final_monthly = reconcile_selected_components(
-            catalog, codes, final, max_initial=MAX_INITIAL, max_monthly=MAX_MONTHLY,
+            catalog, codes, final, max_initial=max_initial, max_monthly=max_monthly,
             expected_count=len(codes))
         if (final_initial, final_monthly, contract_digest(final.get("contracts"))[0]) != (initial, monthly, digest):
             raise PurchaseSafetyError("Quote or contracts changed during verification")
-        description = (f"{FQN} at RBX; initial {initial.with_tax:.2f} EUR; monthly "
+        description = (f"{fqn} at {dc.upper()}; initial {initial.with_tax:.2f} EUR; monthly "
                        f"{monthly:.2f} EUR incl. VAT; zero catalog commitment")
         print("VALIDATED: " + description, flush=True)
         if not execute:
             return "DRY RUN: no order or payment; cart deleted"
         stage = "durable reservation"
-        state = {"status":"reserved", "fqn":FQN, "datacenter":DC,
+        state = {"status":"reserved", "fqn":fqn, "datacenter":dc,
                  "cartId":cid, "initialEUR":str(initial.with_tax), "monthlyEUR":str(monthly),
                  "contractSHA256":digest, "createdAt":datetime.now(timezone.utc).isoformat()}
         save_state(state_path, state)
