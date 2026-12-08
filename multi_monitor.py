@@ -74,8 +74,45 @@ def read_json(path, default):
 def notify(subject, body):
     try:
         send_mail(mail_config(), subject, body)
+        LOG.info("SMTP accepted notification: %s", subject)
+        return True
     except Exception as exc:
         LOG.warning("Email unavailable: %s", type(exc).__name__)
+        return False
+
+
+BLOCKED_REMINDER_SECONDS = 6 * 3600
+BLOCKED_RETRY_SECONDS = 15 * 60
+
+
+def notify_blocked(root, subject, body, *, now=None):
+    """Persist per-reason warning cooldown; never throttle purchase outcomes."""
+    now = time.time() if now is None else now
+    path = Path(root) / "multi-blocked-alerts.json"
+    key = hashlib.sha256((subject + "\n" + body).encode()).hexdigest()
+    try:
+        history = read_json(path, {})
+        if not isinstance(history, dict):
+            raise ValueError("Invalid blocked alert journal")
+        history = {k: v for k, v in history.items()
+                   if isinstance(v, (int, float)) and v > now - BLOCKED_REMINDER_SECONDS}
+        if history.get(key, 0) > now:
+            LOG.info("Repeated checkout warning suppressed (email cooldown)")
+            return False
+        # Reserve cooldown before SMTP. A crash cannot cause an email loop.
+        history[key] = now + BLOCKED_REMINDER_SECONDS
+        save_state(path, history)
+    except (OSError, ValueError, PurchaseSafetyError) as exc:
+        LOG.warning("Checkout warning journal unavailable: %s; warning retained in service logs", type(exc).__name__)
+        return False
+    if not notify(subject, body):
+        history[key] = now + BLOCKED_RETRY_SECONDS
+        try:
+            save_state(path, history)
+        except OSError:
+            LOG.warning("Could not shorten failed warning SMTP cooldown")
+        return False
+    return True
 
 
 def refresh_catalog(root, now, cooldown):
@@ -222,18 +259,23 @@ def buy_once(root=ROOT, ks6_directory=ks6_monitor.DIRECTORY):
                 save_state(attempt,{"keys":event_keys,"at":time.time()})
             try:
                 result = run_live_batch(policy,le,journal,quota,root,make_api_client)
-                if "SUBMITTED:" in result or "UNKNOWN:" in result or "BLOCKED:" in result:
+                if "SUBMITTED:" in result or "UNKNOWN:" in result:
                     notify("[OVH LIVE] KS-LE-6 checkout results",result)
+                elif "BLOCKED:" in result:
+                    notify_blocked(root,"[OVH LIVE] KS-LE-6 checkout blocked",result)
             except Exception as exc:
                 result = "KS-LE-6 checkout blocked: " + type(exc).__name__
-                notify("[OVH LIVE] KS-LE-6 checkout blocked",result)
+                notify_blocked(root,"[OVH LIVE] KS-LE-6 checkout blocked",result)
     LOG.info("%s; %s",result,quota.counts(quota.read()))
-    if regular and any(s.available for s in regular) and not api_cooldown_active(cooldown):
+    ks6_purchase = Path(ks6_directory)/"purchase.json"
+    if ks6_purchase.exists() or ks6_purchase.is_symlink():
+        LOG.info("KS-6 purchase slot occupied (1/1); skipping checkout")
+    elif regular and any(s.available for s in regular) and not api_cooldown_active(cooldown):
         try:
             ks6_monitor.once(ks6_directory,supplied_stocks=regular)
         except Exception as exc:
             LOG.error("KS-6 checkout blocked: %s",type(exc).__name__)
-            notify("[OVH] KS-6 checkout blocked",type(exc).__name__)
+            notify_blocked(root,"[OVH] KS-6 checkout blocked",type(exc).__name__)
     if not api_cooldown_active(cooldown):
         reconcile_ks6(ks6_directory)
     record_heartbeat(root/"multi-commercial-heartbeat.json")
