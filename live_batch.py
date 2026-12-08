@@ -23,6 +23,28 @@ from live_purchase import enabled, prepare_live_cart, verify_retained
 LOG = logging.getLogger("ksle-live-batch")
 
 
+def _failure_reason(exc):
+    """Log useful diagnostics without dumping API response bodies or credentials."""
+    from urllib.error import HTTPError
+    cause = exc.__cause__
+    if isinstance(cause, HTTPError):
+        return f"OVH API HTTP {cause.code}"
+    message = str(exc).lower()
+    for tokens, reason in (
+        (("not in ovhcloud", "catalog missing", "missing from catalog"), "plan absent from commercial catalog"),
+        (("no unique matching", "addon family", "mandatory addon"), "hardware/catalog mismatch"),
+        (("no p1m/default", "no eligible stock", "not present in the stock", "stock"), "stock or monthly offer unavailable"),
+        (("price", "cap", "renewal", "quote", "eur"), "price or quotation validation"),
+        (("commitment", "contract"), "commitment or contract validation"),
+        (("identity", "receipt", "readback"), "cart identity validation"),
+        (("payment",), "payment readiness validation"),
+        (("datacenter", "region"), "datacenter or region unavailable"),
+    ):
+        if any(token in message for token in tokens):
+            return reason
+    return type(exc).__name__
+
+
 def effective_usage(entries, remote):
     """Conservative union: count known local orders not proved in inventory."""
     pending = set(remote.target_pending_ids)
@@ -151,14 +173,16 @@ def run_live_batch(policy, stocks, journal, quota, directory, client_factory):
                 record = read_retained(path)
                 if record is not None:
                     return (path, record, cart_client)
-            except (PurchaseSafetyError, OrderProbeError, CommitmentSafetyError):
-                LOG.warning("Live batch cart preparation blocked for %s at %s", choice.fqn, choice.datacenter)
+            except (PurchaseSafetyError, OrderProbeError, CommitmentSafetyError) as exc:
+                LOG.warning("Live batch cart preparation blocked for %s at %s: %s", choice.fqn, choice.datacenter, _failure_reason(exc))
             return None
 
         if plans:
             with ThreadPoolExecutor(max_workers=len(plans)) as pool:
                 active.extend(r for r in pool.map(build, plans) if r is not None)
         if not active:
+            if candidate is None:
+                return "WAITING: no eligible KS-LE-6 stock; no active retained cart"
             return "LIVE CHECKOUT BLOCKED: no validated retained cart"
         # One fresh complete inventory before reserving a bounded batch.
         remote = reconcile_pending_orders(client, policy.max_servers, read_workers=3)
@@ -176,9 +200,9 @@ def run_live_batch(policy, stocks, journal, quota, directory, client_factory):
                 total = verify_retained(cart_client, policy, record,
                                         path.with_name(path.stem + "-contract-review.json"))
                 return (path, record, cart_client, total)
-            except (PurchaseSafetyError, OrderProbeError, CommitmentSafetyError):
-                LOG.warning("Live batch final verification blocked for %s at %s",
-                            record["fqn"], record["datacenter"])
+            except (PurchaseSafetyError, OrderProbeError, CommitmentSafetyError) as exc:
+                LOG.warning("Live batch final verification blocked for %s at %s: %s",
+                            record["fqn"], record["datacenter"], _failure_reason(exc))
                 return None
 
         # Independent cart reads can run concurrently. The final quotes are
