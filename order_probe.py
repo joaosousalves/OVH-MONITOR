@@ -56,6 +56,8 @@ SAFE_ROUTES = {
         re.compile(r"^/order/catalog/public/eco$"),
         re.compile(r"^/order/cart/[A-Za-z0-9-]+$"),  # retained cart status only
         re.compile(r"^/order/cart/[A-Za-z0-9-]+/eco$"),
+        re.compile(r"^/order/cart/[A-Za-z0-9-]+/eco/options$"),
+        re.compile(r"^/order/cart/[A-Za-z0-9-]+/item/[0-9]+/requiredConfiguration$"),
         re.compile(r"^/order/cart/[A-Za-z0-9-]+/checkout$"),
         # Additional observational cart readback: these never submit or pay.
         re.compile(r"^/order/cart/[A-Za-z0-9-]+/item$"),
