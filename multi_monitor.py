@@ -136,7 +136,9 @@ def refresh_catalog(root, now, cooldown):
         other = sorted({p["planCode"] for p in catalog["plans"] if isinstance(p, dict)
                         and isinstance(p.get("planCode"), str) and "skle" in p["planCode"].lower()
                         and not family_plan(p["planCode"])})
-        state = {"checkedAt":now,"known":known,"current":sorted(found),"digest":digest,"other":other}
+        generation = old.get("generation", 0) + int(found != set(old["current"]))
+        state = {"checkedAt":now,"verifiedAt":now,"generation":generation,
+                 "known":known,"current":sorted(found),"digest":digest,"other":other}
         save_state(path,state)
         if found != set(old["current"]) or (found and digest != old["digest"]) or other != old.get("other",[]):
             notify("[OVH] Eco campaign catalog changed",
@@ -157,6 +159,20 @@ def refresh_catalog(root, now, cooldown):
     old["checkedAt"] = now - 240
     save_state(path,old)
     return old
+
+
+def commercial_plans(snapshot, now):
+    """Use only a recent successful catalog observation to exclude plans.
+
+    An old/missing observation is unknown, not evidence that a plan is absent.
+    In that case the existing fresh checkout catalog validation remains mandatory.
+    """
+    verified = snapshot.get("catalogVerifiedAt")
+    current = snapshot.get("catalogCurrent")
+    if (type(verified) not in (int, float) or not 0 <= now-verified <= 300
+            or not isinstance(current, list) or not all(family_plan(p) for p in current)):
+        return None
+    return set(current)
 
 
 def stock_once(root=ROOT, now=None):
@@ -205,19 +221,47 @@ def stock_once(root=ROOT, now=None):
     available = sorted(s.key for s in rows if s.available)
     event = root / "multi-event.json"
     old_event = read_json(event,{"available":[]})
-    changed = old_event["available"] != available
+    catalog_info = {"catalogVerifiedAt":discovered.get("verifiedAt"),
+                    "catalogCurrent":discovered["current"],
+                    "catalogGeneration":discovered.get("generation",0)}
+    current = commercial_plans(catalog_info, now)
+    unlisted = [s for s in rows if s.available and family_fqn(s.fqn)
+                and current is not None and s.fqn.split(".")[0] not in current]
+    unlisted_keys = {s.key for s in unlisted}
+    orderable_le = sorted(s.key for s in rows if s.available and family_fqn(s.fqn)
+                          and s.key not in unlisted_keys)
+    new_event = {"available":available,"orderableLe":orderable_le,
+                 "catalogGeneration":catalog_info["catalogGeneration"] if orderable_le else 0}
+    changed = old_event != new_event
     daily = prior.get("date") == day
     save_state(snapshot,{"checkedAt":time.time() if supplied_now is None else supplied_now,"date":day,
                          "rows":[asdict(s) for s in rows],
+                         **catalog_info,
                          "polls":(prior["polls"] if daily else 0)+int(bool(successful) and not failed),
                          "failedChecks":(prior.get("failedChecks",0) if daily else 0)+failed,
                          "stockEvents":(prior.get("stockEvents",0) if daily else 0)+int(changed and bool(available))})
     if successful and not failed:
         record_heartbeat(root/"multi-stock-heartbeat.json")
     if changed:
-        save_state(event,{"available":available})
+        save_state(event,new_event)
+    # Keep one notification per unlisted stock occurrence. A confirmed return
+    # to catalog or explicit unavailable stock resets it; a missing row does not.
+    absent_history = root/"multi-unlisted-alerted.json"
+    previous_absent = load_alerted(absent_history)
+    observed = {s.key:s for s in rows}
+    retained_absent = {key for key in previous_absent
+                       if not (current is not None and key.split(".",1)[0] in current)
+                       and (key not in observed or observed[key].available)}
+    new_absent = [s for s in unlisted if s.key not in retained_absent]
+    if new_absent:
+        notify("[OVH STOCK] KS-LE-6 available in API, absent from catalog",
+               "\n".join(f"{s.fqn} {s.datacenter.upper()} {s.status}" for s in new_absent)
+               + "\nNo cart or checkout attempted for this availability. Monitoring continues.")
+        retained_absent.update(s.key for s in new_absent)
+    if retained_absent != previous_absent:
+        save_alerted(absent_history,retained_absent)
     history = root/"multi-alerted.json"
-    new, retained = transition(rows,load_alerted(history))
+    new, retained = transition([s for s in rows if s.key not in unlisted_keys],load_alerted(history))
     if new:
         notify("[OVH STOCK] KS-LE-6 / KS-6 available",
                "\n".join(f"{s.fqn} {s.datacenter.upper()} {s.status}" for s in new))
@@ -240,6 +284,14 @@ def buy_once(root=ROOT, ks6_directory=ks6_monitor.DIRECTORY):
     rows = [Stock(**s) for s in snap["rows"]]
     le = [s for s in rows if family_fqn(s.fqn) and s.storage == s.fqn.split(".")[2]
           and s.datacenter in policy.datacenters]
+    current = commercial_plans(snap,time.time())
+    unlisted = [s for s in le if s.available and current is not None
+                and s.fqn.split(".")[0] not in current]
+    if unlisted:
+        LOG.info("KS-LE-6 stock reported but absent from PT catalog; no cart for %s",
+                 ", ".join(sorted({s.fqn.split(".")[0] for s in unlisted})))
+    le = [s for s in le if current is None or s.fqn.split(".")[0] in current]
+    generation = snap.get("catalogGeneration",0)
     regular = ks6_monitor.eligible(rows)
     quota = PurchaseQuota(Path(os.getenv("OVH_AUTO_BUY_QUOTA_JOURNAL",DEFAULT_PATH)),
                           max_servers=policy.max_servers,dynamic=True)
@@ -252,11 +304,14 @@ def buy_once(root=ROOT, ks6_directory=ks6_monitor.DIRECTORY):
     attempt = root/"multi-le-attempt.json"
     prior = read_json(attempt,{"keys":[],"at":0})
     live = os.getenv("OVH_LIVE_CHECKOUT_ENABLED","").lower()=="true"
-    result = "WAITING: no eligible KS-LE-6 stock"
+    result = ("WAITING: KS-LE-6 stock in API but absent from PT commercial catalog"
+              if unlisted and not event_keys else "WAITING: no eligible KS-LE-6 stock")
+    if not event_keys and prior["keys"]:
+        save_state(attempt,{"keys":[],"at":0,"catalogGeneration":generation})
     if live and (event_keys or any(e["status"]=="submitted" for e in entries)):
-        if not event_keys or prior["keys"] != event_keys or time.time()-prior["at"]>=900 or len(entries)>=policy.max_servers:
+        if not event_keys or prior["keys"] != event_keys or prior.get("catalogGeneration") != generation or time.time()-prior["at"]>=900 or len(entries)>=policy.max_servers:
             if event_keys and len(entries)<policy.max_servers:
-                save_state(attempt,{"keys":event_keys,"at":time.time()})
+                save_state(attempt,{"keys":event_keys,"at":time.time(),"catalogGeneration":generation})
             try:
                 result = run_live_batch(policy,le,journal,quota,root,make_api_client)
                 if "SUBMITTED:" in result or "UNKNOWN:" in result:
