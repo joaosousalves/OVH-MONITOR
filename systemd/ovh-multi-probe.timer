@@ -1,0 +1,11 @@
+[Unit]
+Description=Check unlisted stock for non-billable probe every five minutes
+
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=5min
+AccuracySec=1s
+Unit=ovh-multi-probe.service
+
+[Install]
+WantedBy=timers.target
