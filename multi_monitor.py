@@ -120,7 +120,7 @@ def refresh_catalog(root, now, cooldown):
     old = read_json(path, {"checkedAt":0,"known":[PLAN_CODE],"current":[],"digest":""})
     if not isinstance(old["known"], list) or not all(family_plan(p) for p in old["known"]):
         raise PurchaseSafetyError("Invalid cached family plan list")
-    if now - old["checkedAt"] < 300:
+    if "verifiedAt" in old and now - old["checkedAt"] < 300:
         return old
     try:
         catalog = fetch_catalog()
@@ -157,6 +157,7 @@ def refresh_catalog(root, now, cooldown):
         LOG.warning("Catalog refresh unavailable (%s); continuing known plans",type(exc).__name__)
     # Retry a failed discovery after 60s, rather than downloading every 5s.
     old["checkedAt"] = now - 240
+    old.setdefault("verifiedAt",None)
     save_state(path,old)
     return old
 
@@ -306,8 +307,6 @@ def buy_once(root=ROOT, ks6_directory=ks6_monitor.DIRECTORY):
     live = os.getenv("OVH_LIVE_CHECKOUT_ENABLED","").lower()=="true"
     result = ("WAITING: KS-LE-6 stock in API but absent from PT commercial catalog"
               if unlisted and not event_keys else "WAITING: no eligible KS-LE-6 stock")
-    if not event_keys and prior["keys"]:
-        save_state(attempt,{"keys":[],"at":0,"catalogGeneration":generation})
     if live and (event_keys or any(e["status"]=="submitted" for e in entries)):
         if not event_keys or prior["keys"] != event_keys or prior.get("catalogGeneration") != generation or time.time()-prior["at"]>=900 or len(entries)>=policy.max_servers:
             if event_keys and len(entries)<policy.max_servers:
