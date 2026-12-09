@@ -1,0 +1,10 @@
+[Unit]
+Description=Email completed UTC day unlisted stock report at 00:05
+
+[Timer]
+OnCalendar=*-*-* 00:05:00 UTC
+Persistent=true
+Unit=ovh-multi-unlisted-daily.service
+
+[Install]
+WantedBy=timers.target
