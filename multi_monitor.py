@@ -27,6 +27,7 @@ from ksle_monitor import (
     mail_config, send_mail,
 )
 import ks6_monitor
+import unlisted_monitor as unlisted_monitor
 from live_batch import run_live_batch
 from pricing import fetch_catalog
 from purchase_guard import PurchasePolicy, OrderJournal, make_api_client, PurchaseSafetyError, DEFAULT_JOURNAL
@@ -196,9 +197,14 @@ def stock_once(root=ROOT, now=None):
         try:
             result = retrieve_stock(plan_code=plan,allow_empty=True)
         except APITransientError as exc:
+            if family_plan(plan):
+                unlisted_monitor.observe_health(root,plan,"API_ERROR",now,read_json,notify)
             apply_api_failure(cooldown,exc)
             return 0
         except MonitorError as exc:
+            if family_plan(plan):
+                condition = "HTTP_404" if str(exc) == "OVHcloud API HTTP 404" else "API_ERROR"
+                unlisted_monitor.observe_health(root,plan,condition,now,read_json,notify)
             if plan != ks6_monitor.PLAN and plan not in discovered["current"] and str(exc) == "OVHcloud API HTTP 404":
                 LOG.info("%s: absent from catalog and stock endpoint (HTTP 404)",plan)
                 successful += 1
@@ -210,8 +216,15 @@ def stock_once(root=ROOT, now=None):
         if plan == ks6_monitor.PLAN:
             rows.extend(ks6_monitor.eligible(result))
         else:
-            rows.extend(s for s in result if family_fqn(s.fqn)
-                        and s.storage == s.fqn.split(".")[2] and s.datacenter in ALLOWED_DATACENTERS)
+            eligible = [s for s in result if family_fqn(s.fqn)
+                        and s.storage == s.fqn.split(".")[2] and s.datacenter in ALLOWED_DATACENTERS]
+            rows.extend(eligible)
+            unlisted_monitor.observe_health(root,plan,unlisted_monitor.stock_condition(eligible),now,read_json,notify)
+            # Persist observations immediately, even if a later model hits a shared backoff.
+            catalog_now = commercial_plans({"catalogVerifiedAt":discovered.get("verifiedAt"),
+                                            "catalogCurrent":discovered["current"]},now)
+            if catalog_now is not None and plan not in catalog_now:
+                unlisted_monitor.observe_unlisted(root,[s for s in eligible if s.available],now,read_json)
         LOG.info("%s: %d stock rows",plan,len(result))
     until, failures = read_cooldown(cooldown)
     if successful and (until or failures):
@@ -257,7 +270,7 @@ def stock_once(root=ROOT, now=None):
     if new_absent:
         notify("[OVH STOCK] KS-LE-6 available in API, absent from catalog",
                "\n".join(f"{s.fqn} {s.datacenter.upper()} {s.status}" for s in new_absent)
-               + "\nNo cart or checkout attempted for this availability. Monitoring continues.")
+               + "\nAutomatic purchase blocked while absent from public catalog. Non-billable diagnostic probes may run separately.")
         retained_absent.update(s.key for s in new_absent)
     if retained_absent != previous_absent:
         save_alerted(absent_history,retained_absent)
@@ -392,13 +405,44 @@ def daily_report(root=ROOT,ks6_directory=ks6_monitor.DIRECTORY):
     return 0
 
 
+def probe_once(root=ROOT):
+    root=Path(root)
+    if api_cooldown_active(root/"shared-stock-backoff.json"):
+        return 0
+    now=time.time()
+    snap=read_json(root/"multi-stock.json",{})
+    if not 0 <= now-snap.get("checkedAt",0) <= 30:
+        LOG.info("No fresh stock snapshot for diagnostic probe")
+        return 0
+    current=commercial_plans(snap,now)
+    if current is None:
+        LOG.info("No recent successful catalog observation for diagnostic probe")
+        return 0
+    policy=policy_from_config()
+    rows=[Stock(**s) for s in snap["rows"]]
+    eligible=[s for s in rows if s.available and family_fqn(s.fqn)
+              and s.storage==s.fqn.split(".")[2] and s.datacenter in policy.datacenters
+              and s.fqn.split(".")[0] not in current]
+    unlisted_monitor.run_probe(root,eligible,policy,now,read_json,notify,make_api_client)
+    return 0
+
+
+def unlisted_daily(root=ROOT):
+    root=Path(root)
+    day=unlisted_monitor.utc_day(time.time()-86400)
+    body=unlisted_monitor.report_body(root,day,read_json)
+    send_mail(mail_config(),"[OVH] Daily unlisted KS-LE-6 stock report - "+day,body)
+    LOG.info("Daily unlisted stock report sent for %s",day)
+    return 0
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",choices=("stock","buy","health","daily"))
+    parser.add_argument("mode",choices=("stock","buy","health","daily","probe","unlisted-daily"))
     args=parser.parse_args()
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
     try:
-        return {"stock":stock_once,"buy":buy_once,"health":health_once,"daily":daily_report}[args.mode]()
+        return {"stock":stock_once,"buy":buy_once,"health":health_once,"daily":daily_report,"probe":probe_once,"unlisted-daily":unlisted_daily}[args.mode]()
     except Exception as exc:
         LOG.error("Multi-monitor %s stopped safely: %s",args.mode,type(exc).__name__)
         return 1
